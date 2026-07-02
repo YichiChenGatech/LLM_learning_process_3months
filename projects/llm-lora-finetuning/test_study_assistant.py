@@ -466,6 +466,194 @@ def test_cli_review_writes_markdown_summary(tmp_path):
     assert "| concept_confusion | 1 |" in text
 
 
+def test_recent_wrong_attempts_returns_newest_wrong_and_partial_records():
+    study_assistant = load_study_assistant_module()
+    records = [
+        {"prompt_id": "old_partial", "grade": "partial"},
+        {"prompt_id": "correct_answer", "grade": "correct"},
+        {"prompt_id": "new_wrong", "grade": "wrong"},
+        {"prompt_id": "new_partial", "grade": "partial"},
+    ]
+
+    result = study_assistant.recent_wrong_attempts(records, limit=2)
+
+    assert [record["prompt_id"] for record in result] == ["new_partial", "new_wrong"]
+
+
+def test_cli_review_wrong_prints_recent_wrong_and_partial_attempts(tmp_path):
+    script_path = Path(__file__).with_name("study_assistant.py")
+    attempts_path = tmp_path / "attempts.jsonl"
+    rules_path = tmp_path / "rules.jsonl"
+    write_jsonl(
+        attempts_path,
+        [
+            {
+                "prompt_id": "concept_lora_alpha",
+                "prompt": "lora_alpha 是不是参数数量？",
+                "expected": "alpha 不是参数数量，而是 scaling。",
+                "user_answer": "alpha 是参数数量",
+                "grade": "wrong",
+                "feedback": "lora_alpha 不是参数数量。",
+                "review_tip": "复习 r 和 alpha 的区别。",
+            },
+            {
+                "prompt_id": "concept_lora_rank",
+                "prompt": "LoRA 的 r 变大有什么变化？",
+                "expected": "参数量和表达能力通常增加。",
+                "user_answer": "参数量变大",
+                "grade": "partial",
+                "feedback": "还缺少表达能力。",
+                "review_tip": "复习 rank 的作用。",
+            },
+            {
+                "prompt_id": "concept_adapter_contents",
+                "prompt": "adapter 里有什么？",
+                "expected": "主要是 adapter 权重。",
+                "user_answer": "lora_A 和 lora_B",
+                "grade": "correct",
+                "feedback": "答到了。",
+                "review_tip": "",
+            },
+        ],
+    )
+    write_jsonl(
+        rules_path,
+        [
+            {
+                "prompt_id": "concept_lora_alpha",
+                "required": [{"label": "not parameter count", "terms": ["不是参数数量"]}],
+                "forbidden": [
+                    {
+                        "terms": ["alpha 是参数数量"],
+                        "error_type": "concept_confusion",
+                        "feedback": "lora_alpha 不是参数数量。",
+                    }
+                ],
+                "review_tip": "复习 r 和 alpha 的区别。",
+            },
+            {
+                "prompt_id": "concept_lora_rank",
+                "required": [
+                    {"label": "adapter params increase", "terms": ["参数量"]},
+                    {"label": "capacity increase", "terms": ["表达能力"]},
+                ],
+                "forbidden": [],
+                "feedback_correct": "答到了 rank 的作用。",
+                "review_tip": "复习 rank 的作用。",
+            },
+            {
+                "prompt_id": "concept_adapter_contents",
+                "required": [{"label": "adapter weights", "terms": ["lora_A", "lora_B"]}],
+                "forbidden": [],
+                "feedback_correct": "答到了。",
+                "review_tip": "",
+            },
+        ],
+    )
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(script_path),
+            "--review-wrong",
+            "--attempts",
+            str(attempts_path),
+            "--rules",
+            str(rules_path),
+        ],
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+
+    stdout = result.stdout
+    assert "错题复盘" in stdout
+    assert "题目 ID: concept_lora_rank" in stdout
+    assert "你的回答: 参数量变大" in stdout
+    assert "自动判分: partial" in stdout
+    assert "反馈: 还缺少关键点: capacity increase。" in stdout
+    assert "标准答案: 参数量和表达能力通常增加。" in stdout
+    assert "复习建议: 复习 rank 的作用。" in stdout
+    assert "题目 ID: concept_lora_alpha" in stdout
+    assert "concept_adapter_contents" not in stdout
+
+
+def test_cli_review_wrong_regrades_attempts_with_latest_rules(tmp_path):
+    script_path = Path(__file__).with_name("study_assistant.py")
+    attempts_path = tmp_path / "attempts.jsonl"
+    rules_path = tmp_path / "rules.jsonl"
+    write_jsonl(
+        attempts_path,
+        [
+            {
+                "prompt_id": "concept_lora_alpha",
+                "prompt": "lora_alpha 是不是参数数量？",
+                "expected": "alpha 不是参数数量，而是 scaling。",
+                "user_answer": "alpha 是 scaling",
+                "grade": "wrong",
+                "feedback": "旧规则判错。",
+                "review_tip": "旧建议。",
+            },
+            {
+                "prompt_id": "concept_lora_rank",
+                "prompt": "LoRA 的 r 变大有什么变化？",
+                "expected": "参数量和表达能力通常增加。",
+                "user_answer": "参数量变大",
+                "grade": "wrong",
+                "feedback": "旧规则判错。",
+                "review_tip": "旧建议。",
+            },
+        ],
+    )
+    write_jsonl(
+        rules_path,
+        [
+            {
+                "prompt_id": "concept_lora_alpha",
+                "required": [{"label": "scaling", "terms": ["scaling"]}],
+                "forbidden": [],
+                "feedback_correct": "新规则判对。",
+                "review_tip": "新建议。",
+            },
+            {
+                "prompt_id": "concept_lora_rank",
+                "required": [
+                    {"label": "adapter params increase", "terms": ["参数量"]},
+                    {"label": "capacity increase", "terms": ["表达能力"]},
+                ],
+                "forbidden": [],
+                "feedback_correct": "新规则判对。",
+                "review_tip": "新建议。",
+            },
+        ],
+    )
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(script_path),
+            "--review-wrong",
+            "--attempts",
+            str(attempts_path),
+            "--rules",
+            str(rules_path),
+        ],
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+
+    stdout = result.stdout
+    assert "concept_lora_alpha" not in stdout
+    assert "题目 ID: concept_lora_rank" in stdout
+    assert "自动判分: partial" in stdout
+    assert "旧规则判错" not in stdout
+
+
 def test_recommend_next_question_prefers_random_unanswered_question_from_weak_subtopic():
     study_assistant = load_study_assistant_module()
     questions = [
@@ -507,12 +695,106 @@ def test_recommend_next_question_falls_back_to_weak_prompt_when_category_is_exha
     recommendation = study_assistant.recommend_next_question(questions, attempts)
 
     assert recommendation == {
-        "prompt_id": "dataflow_loss_ignore_prompt",
-        "prompt": "loss?",
-        "expected": "-100",
+        "prompt_id": "dataflow_attention_mask",
+        "prompt": "mask?",
+        "expected": "attention",
         "category": "dataflow",
         "subtopic": "labels 与 loss",
-        "reason": "复习错题最多的题目: dataflow_loss_ignore_prompt。",
+        "reason": "复习错题最多的题目: dataflow_attention_mask。",
+    }
+
+
+def test_recommend_next_question_avoids_immediate_repeat_after_partial_answer():
+    study_assistant = load_study_assistant_module()
+    questions = [
+        {"id": "concept_lora_low_rank_delta", "prompt": "delta?", "expected": "low rank delta"},
+        {"id": "concept_lora_rank", "prompt": "rank?", "expected": "params"},
+    ]
+    attempts = [
+        {"prompt_id": "concept_lora_rank", "grade": "correct"},
+        {"prompt_id": "concept_lora_low_rank_delta", "grade": "partial"},
+    ]
+
+    recommendation = study_assistant.recommend_next_question(questions, attempts)
+
+    assert recommendation == {
+        "prompt_id": "concept_lora_rank",
+        "prompt": "rank?",
+        "expected": "params",
+        "category": "concept",
+        "subtopic": "LoRA 基础",
+        "reason": "刚答过的错题先间隔一下，推荐一道过渡题。",
+    }
+
+
+def test_recommend_next_question_skips_prompt_seen_twice_in_current_session():
+    study_assistant = load_study_assistant_module()
+    questions = [
+        {"id": "concept_lora_low_rank_delta", "prompt": "delta?", "expected": "low rank delta"},
+        {"id": "concept_lora_rank", "prompt": "rank?", "expected": "params"},
+        {"id": "dataflow_attention_mask", "prompt": "mask?", "expected": "attention"},
+    ]
+    attempts = [
+        {"prompt_id": "concept_lora_low_rank_delta", "grade": "wrong"},
+        {"prompt_id": "concept_lora_rank", "grade": "wrong"},
+        {"prompt_id": "dataflow_attention_mask", "grade": "correct"},
+    ]
+
+    recommendation = study_assistant.recommend_next_question(
+        questions,
+        attempts,
+        rng=random.Random(0),
+        session_prompt_counts={"concept_lora_low_rank_delta": 2},
+    )
+
+    assert recommendation["prompt_id"] != "concept_lora_low_rank_delta"
+
+
+def test_recommend_next_question_ignores_old_wrong_attempt_after_latest_correct():
+    study_assistant = load_study_assistant_module()
+    questions = [
+        {"id": "concept_lora_alpha", "prompt": "alpha?", "expected": "scaling"},
+        {"id": "concept_lora_rank", "prompt": "rank?", "expected": "params"},
+    ]
+    attempts = [
+        {"prompt_id": "concept_lora_alpha", "grade": "wrong"},
+        {"prompt_id": "concept_lora_alpha", "grade": "correct"},
+    ]
+
+    recommendation = study_assistant.recommend_next_question(questions, attempts, rng=random.Random(0))
+
+    assert recommendation == {
+        "prompt_id": "concept_lora_rank",
+        "prompt": "rank?",
+        "expected": "params",
+        "category": "concept",
+        "subtopic": "LoRA 基础",
+        "reason": "没有明显薄弱错题，推荐未作答题目。",
+    }
+
+
+def test_recommend_next_question_does_not_loop_on_prompt_after_repeated_correct_answers():
+    study_assistant = load_study_assistant_module()
+    questions = [
+        {"id": "concept_lora_alpha", "prompt": "alpha?", "expected": "scaling"},
+        {"id": "concept_lora_rank", "prompt": "rank?", "expected": "params"},
+    ]
+    attempts = [
+        {"prompt_id": "concept_lora_rank", "grade": "correct"},
+        {"prompt_id": "concept_lora_alpha", "grade": "wrong"},
+        {"prompt_id": "concept_lora_alpha", "grade": "correct"},
+        {"prompt_id": "concept_lora_alpha", "grade": "correct"},
+    ]
+
+    recommendation = study_assistant.recommend_next_question(questions, attempts)
+
+    assert recommendation == {
+        "prompt_id": "concept_lora_rank",
+        "prompt": "rank?",
+        "expected": "params",
+        "category": "concept",
+        "subtopic": "LoRA 基础",
+        "reason": "所有题都已有记录，推荐从第一题开始复习。",
     }
 
 
@@ -647,6 +929,7 @@ def test_cli_quiz_asks_until_quit_and_saves_attempt(tmp_path):
     stdout = result.stdout
     assert "输入 q 退出" in stdout
     assert "自动判分: correct" in stdout
+    assert "标准答案: 量化 frozen base weights。" in stdout
     assert "退出 quiz" in stdout
     assert "标准要点:" not in stdout
 
@@ -907,6 +1190,18 @@ def test_default_rules_cover_real_quiz_answers_and_input_method_typos():
             ["incomplete_answer"],
         ),
         (
+            "concept_lora_low_rank_delta",
+            "LoRA 用较小的 A/B 低秩矩阵近似权重增量，base weight 通常冻结",
+            "correct",
+            [],
+        ),
+        (
+            "concept_lora_low_rank_delta",
+            "LoRa用较小的A/B低秩矩阵来得到权重增量，base weight一般是被冻结的",
+            "correct",
+            [],
+        ),
+        (
             "concept_lora_adapter_params",
             "Lora_A Lora_B",
             "correct",
@@ -959,6 +1254,36 @@ def test_default_rules_cover_real_quiz_answers_and_input_method_typos():
             "q_proj、k_proj、v_proj、o_proj",
             "correct",
             [],
+        ),
+        (
+            "concept_quantized_base_forward",
+            "baseweight 会先反量化，再与delta相加，形成新的权重，参与forward",
+            "correct",
+            [],
+        ),
+        (
+            "boundary_0_5b_best_use",
+            "文件分类",
+            "partial",
+            ["incomplete_answer"],
+        ),
+        (
+            "boundary_toy_dataset_value",
+            "让我知道一个小模型该怎么运转",
+            "partial",
+            ["incomplete_answer"],
+        ),
+        (
+            "dataflow_jsonl_dataset",
+            "模型的输入需要先变成dataset，才方便处理",
+            "partial",
+            ["incomplete_answer"],
+        ),
+        (
+            "dataflow_tokenizer_ids",
+            "得到能进行计算attention的id",
+            "partial",
+            ["incomplete_answer"],
         ),
     ]
 
