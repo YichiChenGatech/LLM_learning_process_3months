@@ -654,6 +654,73 @@ def test_cli_review_wrong_regrades_attempts_with_latest_rules(tmp_path):
     assert "旧规则判错" not in stdout
 
 
+def test_cli_review_wrong_limit_controls_number_of_review_items(tmp_path):
+    script_path = Path(__file__).with_name("study_assistant.py")
+    attempts_path = tmp_path / "attempts.jsonl"
+    rules_path = tmp_path / "rules.jsonl"
+    write_jsonl(
+        attempts_path,
+        [
+            {
+                "prompt_id": "old_wrong",
+                "prompt": "旧错题",
+                "expected": "旧答案",
+                "user_answer": "旧回答",
+                "grade": "wrong",
+            },
+            {
+                "prompt_id": "new_partial",
+                "prompt": "新半对题",
+                "expected": "新答案",
+                "user_answer": "新回答",
+                "grade": "partial",
+            },
+        ],
+    )
+    write_jsonl(
+        rules_path,
+        [
+            {
+                "prompt_id": "old_wrong",
+                "required": [{"label": "missing", "terms": ["missing"]}],
+                "forbidden": [],
+            },
+            {
+                "prompt_id": "new_partial",
+                "required": [
+                    {"label": "new answer", "terms": ["新"]},
+                    {"label": "missing", "terms": ["missing"]},
+                ],
+                "forbidden": [],
+            },
+        ],
+    )
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(script_path),
+            "--review-wrong",
+            "--limit",
+            "1",
+            "--attempts",
+            str(attempts_path),
+            "--rules",
+            str(rules_path),
+        ],
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+
+    stdout = result.stdout
+    assert "错题复盘: 最近 1 条 wrong/partial" in stdout
+    assert "题目 ID: new_partial" in stdout
+    assert "题目 ID: old_wrong" not in stdout
+
+
 def test_recommend_next_question_prefers_random_unanswered_question_from_weak_subtopic():
     study_assistant = load_study_assistant_module()
     questions = [
@@ -748,6 +815,31 @@ def test_recommend_next_question_skips_prompt_seen_twice_in_current_session():
     )
 
     assert recommendation["prompt_id"] != "concept_lora_low_rank_delta"
+
+
+def test_recommend_next_question_switches_category_after_three_recent_same_category():
+    study_assistant = load_study_assistant_module()
+    questions = [
+        {"id": "boundary_0_5b_best_use", "prompt": "0.5B?", "expected": "narrow tasks"},
+        {"id": "boundary_from_toy_to_real", "prompt": "toy?", "expected": "eval first"},
+        {"id": "dataflow_tokenizer_ids", "prompt": "tokenizer?", "expected": "ids"},
+    ]
+    attempts = [
+        {"prompt_id": "boundary_0_5b_best_use", "grade": "wrong"},
+        {"prompt_id": "boundary_public_data", "grade": "wrong"},
+        {"prompt_id": "boundary_synthetic_data", "grade": "wrong"},
+    ]
+
+    recommendation = study_assistant.recommend_next_question(questions, attempts, rng=random.Random(0))
+
+    assert recommendation == {
+        "prompt_id": "dataflow_tokenizer_ids",
+        "prompt": "tokenizer?",
+        "expected": "ids",
+        "category": "dataflow",
+        "subtopic": "Dataset / tokenizer",
+        "reason": "同一类别连续练习太久，推荐一道过渡题。",
+    }
 
 
 def test_recommend_next_question_ignores_old_wrong_attempt_after_latest_correct():
@@ -1266,6 +1358,12 @@ def test_default_rules_cover_real_quiz_answers_and_input_method_typos():
             "文件分类",
             "partial",
             ["incomplete_answer"],
+        ),
+        (
+            "boundary_0_5b_best_use",
+            "可以做窄范围复习、固定格式总结、概念问答实验，但不能完全替代强模型或人工判断",
+            "correct",
+            [],
         ),
         (
             "boundary_toy_dataset_value",

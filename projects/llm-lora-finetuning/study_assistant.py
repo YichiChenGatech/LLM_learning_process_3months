@@ -271,6 +271,20 @@ def last_prompt_id(records: list[dict[str, object]]) -> str | None:
     return None
 
 
+def repeated_recent_category(records: list[dict[str, object]], limit: int = 3) -> str | None:
+    recent_categories = []
+    for record in reversed(records):
+        prompt_id = record.get("prompt_id")
+        if not prompt_id:
+            continue
+        recent_categories.append(prompt_category(prompt_id))
+        if len(recent_categories) >= limit:
+            break
+    if len(recent_categories) == limit and len(set(recent_categories)) == 1:
+        return recent_categories[0]
+    return None
+
+
 def prefer_not_recent(
     questions: list[dict[str, object]],
     recent_ids: set[str],
@@ -405,6 +419,28 @@ def recommend_next_question(
         session_prompt_counts=session_prompt_counts,
         max_session_repeats=max_session_repeats,
     )
+    repeated_category = repeated_recent_category(records)
+    if repeated_category:
+        transition_candidates = [
+            question
+            for question in questions
+            if prompt_category(str(question["id"])) != repeated_category
+            and str(question["id"]) in session_available_ids
+            and str(question["id"]) not in attempted_ids
+        ]
+        if not transition_candidates:
+            transition_candidates = [
+                question
+                for question in questions
+                if prompt_category(str(question["id"])) != repeated_category
+                and str(question["id"]) in session_available_ids
+            ]
+        if transition_candidates:
+            return build_recommendation(
+                choose_preferred_question(transition_candidates, recent_ids, last_id, rng),
+                "同一类别连续练习太久，推荐一道过渡题。",
+            )
+
     latest_attempts = latest_attempts_by_prompt(records)
     needs_review = [record for record in latest_attempts.values() if is_needs_review(record)]
 
@@ -682,6 +718,7 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=default_output_path())
     parser.add_argument("--attempts", type=Path, default=default_output_path())
     parser.add_argument("--review-md", type=Path, default=None)
+    parser.add_argument("--limit", type=int, default=10)
     parser.add_argument("--prompt-id", default="")
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--answer", default="")
@@ -693,7 +730,7 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.review_wrong:
-        print_wrong_review(load_attempts(args.attempts), rules=load_grading_rules(args.rules))
+        print_wrong_review(load_attempts(args.attempts), rules=load_grading_rules(args.rules), limit=args.limit)
         return
 
     if args.review:
