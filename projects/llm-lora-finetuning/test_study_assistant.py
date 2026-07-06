@@ -1096,6 +1096,197 @@ def test_cli_quiz_seed_controls_first_random_recommendation(tmp_path):
     assert rows[0]["prompt_id"] == "concept_qlora_memory"
 
 
+def test_cli_quiz_smoke_prints_limited_simulated_rounds_without_saving(tmp_path):
+    script_path = Path(__file__).with_name("study_assistant.py")
+    questions_path = tmp_path / "questions.jsonl"
+    rules_path = tmp_path / "rules.jsonl"
+    attempts_path = tmp_path / "history.jsonl"
+    output_path = tmp_path / "real_attempts.jsonl"
+    write_jsonl(
+        questions_path,
+        [
+            {"id": "concept_lora_alpha", "prompt": "alpha?", "expected": "alpha scaling"},
+            {"id": "dataflow_attention_mask", "prompt": "mask?", "expected": "attention mask"},
+            {"id": "boundary_0_5b_best_use", "prompt": "0.5B?", "expected": "learning debug narrow tasks"},
+        ],
+    )
+    write_jsonl(
+        rules_path,
+        [
+            {
+                "prompt_id": "concept_lora_alpha",
+                "required": [{"label": "scaling", "terms": ["scaling"]}],
+                "forbidden": [],
+            },
+            {
+                "prompt_id": "dataflow_attention_mask",
+                "required": [{"label": "attention", "terms": ["attention"]}],
+                "forbidden": [],
+            },
+            {
+                "prompt_id": "boundary_0_5b_best_use",
+                "required": [{"label": "learning", "terms": ["learning"]}],
+                "forbidden": [],
+            },
+        ],
+    )
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(script_path),
+            "--quiz-smoke",
+            "--limit",
+            "3",
+            "--seed",
+            "3",
+            "--questions",
+            str(questions_path),
+            "--rules",
+            str(rules_path),
+            "--attempts",
+            str(attempts_path),
+            "--output",
+            str(output_path),
+        ],
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+
+    stdout = result.stdout
+    assert "quiz smoke: 3 simulated rounds" in stdout
+    assert stdout.count("轮次:") == 3
+    assert "题目 ID:" in stdout
+    assert "类别:" in stdout
+    assert "自动判分:" in stdout
+    assert "推荐原因:" in stdout
+    assert not attempts_path.exists()
+    assert not output_path.exists()
+
+
+def test_cli_quiz_smoke_defaults_to_fifty_rounds(tmp_path):
+    script_path = Path(__file__).with_name("study_assistant.py")
+    questions_path = tmp_path / "questions.jsonl"
+    rules_path = tmp_path / "rules.jsonl"
+    write_jsonl(
+        questions_path,
+        [
+            {"id": "concept_lora_alpha", "prompt": "alpha?", "expected": "alpha scaling"},
+            {"id": "dataflow_attention_mask", "prompt": "mask?", "expected": "attention mask"},
+            {"id": "boundary_0_5b_best_use", "prompt": "0.5B?", "expected": "learning debug narrow tasks"},
+        ],
+    )
+    write_jsonl(
+        rules_path,
+        [
+            {
+                "prompt_id": "concept_lora_alpha",
+                "required": [{"label": "scaling", "terms": ["scaling"]}],
+                "forbidden": [],
+            },
+            {
+                "prompt_id": "dataflow_attention_mask",
+                "required": [{"label": "attention", "terms": ["attention"]}],
+                "forbidden": [],
+            },
+            {
+                "prompt_id": "boundary_0_5b_best_use",
+                "required": [{"label": "learning", "terms": ["learning"]}],
+                "forbidden": [],
+            },
+        ],
+    )
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(script_path),
+            "--quiz-smoke",
+            "--seed",
+            "3",
+            "--questions",
+            str(questions_path),
+            "--rules",
+            str(rules_path),
+            "--attempts",
+            str(tmp_path / "missing_history.jsonl"),
+        ],
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+
+    assert "quiz smoke: 50 simulated rounds" in result.stdout
+    assert result.stdout.count("轮次:") == 50
+
+
+def test_run_quiz_smoke_keeps_original_attempts_unchanged(capsys):
+    study_assistant = load_study_assistant_module()
+    questions = [
+        {"id": "concept_lora_alpha", "prompt": "alpha?", "expected": "alpha scaling"},
+        {"id": "dataflow_attention_mask", "prompt": "mask?", "expected": "attention mask"},
+    ]
+    rules = [
+        {
+            "prompt_id": "concept_lora_alpha",
+            "required": [{"label": "scaling", "terms": ["scaling"]}],
+            "forbidden": [],
+        },
+        {
+            "prompt_id": "dataflow_attention_mask",
+            "required": [{"label": "attention", "terms": ["attention"]}],
+            "forbidden": [],
+        },
+    ]
+    attempts = [{"prompt_id": "dataflow_attention_mask", "grade": "wrong"}]
+
+    study_assistant.run_quiz_smoke(questions, rules, attempts, limit=2, rng=random.Random(0))
+
+    stdout = capsys.readouterr().out
+    assert "quiz smoke: 2 simulated rounds" in stdout
+    assert stdout.count("轮次:") == 2
+    assert attempts == [{"prompt_id": "dataflow_attention_mask", "grade": "wrong"}]
+
+
+def test_run_quiz_smoke_prints_summary_with_non_correct_prompts(capsys):
+    study_assistant = load_study_assistant_module()
+    questions = [
+        {"id": "concept_lora_alpha", "prompt": "alpha?", "expected": "alpha scaling"},
+        {"id": "dataflow_attention_mask", "prompt": "mask?", "expected": "attention mask"},
+    ]
+    rules = [
+        {
+            "prompt_id": "concept_lora_alpha",
+            "required": [{"label": "scaling", "terms": ["scaling"]}],
+            "forbidden": [],
+        },
+        {
+            "prompt_id": "dataflow_attention_mask",
+            "required": [
+                {"label": "attention", "terms": ["attention"]},
+                {"label": "missing", "terms": ["missing"]},
+            ],
+            "forbidden": [],
+        },
+    ]
+
+    study_assistant.run_quiz_smoke(questions, rules, [], limit=2, rng=random.Random(0))
+
+    stdout = capsys.readouterr().out
+    assert "Smoke summary:" in stdout
+    assert "total: 2" in stdout
+    assert "correct: 1" in stdout
+    assert "partial: 1" in stdout
+    assert "wrong: 0" in stdout
+    assert "Non-correct prompts:" in stdout
+    assert "- dataflow_attention_mask: partial" in stdout
+
+
 def default_rule_for(study_assistant, prompt_id: str) -> dict[str, object]:
     rules_path = Path(__file__).with_name("data") / "study_grading_rules.jsonl"
     return study_assistant.find_grading_rule(study_assistant.load_grading_rules(rules_path), prompt_id)
@@ -1181,8 +1372,26 @@ def test_default_rules_cover_key_correct_partial_and_wrong_answers():
             ["concept_confusion"],
         ),
         (
+            "concept_lora_adapter_params",
+            "应答出主要是 lora_A 和 lora_B 这类 adapter 参数，而不是完整 base weights。",
+            "correct",
+            [],
+        ),
+        (
+            "concept_merge_adapter",
+            "应答出 merge 后 LoRA delta 已合入 base 权重，通常不再单独走 adapter 路径。",
+            "correct",
+            [],
+        ),
+        (
             "dataflow_attention_mask",
             "attention_mask 标记真实 token 和 pad token，让注意力不要关注 padding",
+            "correct",
+            [],
+        ),
+        (
+            "dataflow_attention_mask",
+            "应答出通常表示 padding 位置，不应该作为有效输入被 attention 使用。",
             "correct",
             [],
         ),
@@ -1201,6 +1410,12 @@ def test_default_rules_cover_key_correct_partial_and_wrong_answers():
         (
             "dataflow_loss_ignore_prompt",
             "labels 里设成 -100 的位置会被 loss 忽略",
+            "correct",
+            [],
+        ),
+        (
+            "dataflow_loss_ignore_prompt",
+            "应答出 prompt 作为上下文保留，但不参与 loss，训练重点是 assistant response。",
             "correct",
             [],
         ),
@@ -1239,6 +1454,18 @@ def test_default_rules_cover_key_correct_partial_and_wrong_answers():
             "PEFT 会把 LoRA 加到 tokenizer 和 embedding",
             "wrong",
             ["concept_confusion"],
+        ),
+        (
+            "failure_eval_leakage",
+            "应答出模型可能只是记住题目答案，高分不代表泛化。",
+            "correct",
+            [],
+        ),
+        (
+            "failure_loss_only",
+            "应答出 loss 只反映训练目标，仍需固定 eval 和人工判断来验证泛化与事实正确性。",
+            "correct",
+            [],
         ),
     ]
 

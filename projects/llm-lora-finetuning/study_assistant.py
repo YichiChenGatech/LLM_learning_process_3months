@@ -587,6 +587,75 @@ def run_quiz(
         print(f"已保存作答记录: {output_path}")
 
 
+def simulated_answer_for(question: dict[str, object]) -> str:
+    return str(question["expected"])
+
+
+def run_quiz_smoke(
+    questions: list[dict[str, object]],
+    rules: list[dict[str, object]],
+    attempts: list[dict[str, object]],
+    limit: int = 50,
+    rng: random.Random | None = None,
+) -> None:
+    rng = rng or random.Random()
+    session_prompt_counts: Counter[str] = Counter()
+    print(f"quiz smoke: {limit} simulated rounds")
+    if limit <= 0:
+        return
+
+    simulated_attempts = list(attempts)
+    grade_counts: Counter[str] = Counter()
+    non_correct_by_prompt: dict[str, str] = {}
+    for index in range(1, limit + 1):
+        recommendation = recommend_next_question(
+            questions,
+            simulated_attempts,
+            rng=rng,
+            session_prompt_counts=session_prompt_counts,
+        )
+        question = find_question_by_id(questions, str(recommendation["prompt_id"]))
+        user_answer = simulated_answer_for(question)
+        grading = grade_with_rules(user_answer, rules, str(question["id"]))
+        record = build_attempt_record(
+            question=question,
+            user_answer=user_answer,
+            grade=str(grading["grade"]),
+            error_types=grading["error_types"],
+            feedback=str(grading["feedback"]),
+            review_tip=str(grading["review_tip"]),
+        )
+        simulated_attempts.append(record)
+        session_prompt_counts[str(question["id"])] += 1
+        grade = str(grading["grade"])
+        grade_counts[grade] += 1
+        if grade != "correct":
+            non_correct_by_prompt.setdefault(str(question["id"]), grade)
+
+        print("")
+        print(f"轮次: {index}")
+        print(f"题目 ID: {question['id']}")
+        print(f"类别: {recommendation['category']} / {recommendation['subtopic']}")
+        print(f"自动判分: {grading['grade']}")
+        print(f"推荐原因: {recommendation['reason']}")
+        print(f"模拟答案: {user_answer}")
+
+    print("")
+    print("Smoke summary:")
+    print(f"total: {sum(grade_counts.values())}")
+    print(f"correct: {grade_counts['correct']}")
+    print(f"partial: {grade_counts['partial']}")
+    print(f"wrong: {grade_counts['wrong']}")
+    if non_correct_by_prompt:
+        print("")
+        print("Non-correct prompts:")
+        for prompt_id, grade in sorted(non_correct_by_prompt.items()):
+            print(f"- {prompt_id}: {grade}")
+    else:
+        print("")
+        print("Non-correct prompts: none")
+
+
 def format_accuracy(value: float | None) -> str:
     if value is None:
         return "N/A"
@@ -710,6 +779,7 @@ def main() -> None:
     configure_stdio()
     parser = argparse.ArgumentParser(description="Ask one study question and save an attempt record.")
     parser.add_argument("--quiz", action="store_true")
+    parser.add_argument("--quiz-smoke", action="store_true")
     parser.add_argument("--review", action="store_true")
     parser.add_argument("--review-wrong", action="store_true")
     parser.add_argument("--recommend-next", action="store_true")
@@ -718,7 +788,7 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=default_output_path())
     parser.add_argument("--attempts", type=Path, default=default_output_path())
     parser.add_argument("--review-md", type=Path, default=None)
-    parser.add_argument("--limit", type=int, default=10)
+    parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--prompt-id", default="")
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--answer", default="")
@@ -730,7 +800,7 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.review_wrong:
-        print_wrong_review(load_attempts(args.attempts), rules=load_grading_rules(args.rules), limit=args.limit)
+        print_wrong_review(load_attempts(args.attempts), rules=load_grading_rules(args.rules), limit=args.limit or 10)
         return
 
     if args.review:
@@ -748,6 +818,16 @@ def main() -> None:
             rng=random.Random(args.seed),
         )
         print(json.dumps(recommendation, ensure_ascii=False, indent=2))
+        return
+
+    if args.quiz_smoke:
+        run_quiz_smoke(
+            questions=load_questions(args.questions),
+            rules=load_grading_rules(args.rules),
+            attempts=load_attempts(args.attempts),
+            limit=args.limit or 50,
+            rng=random.Random(args.seed),
+        )
         return
 
     if args.quiz:
